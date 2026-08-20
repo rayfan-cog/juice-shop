@@ -44,7 +44,9 @@ tracked as an intentional design property under A04/A07 below instead of as a pe
 ### Authenticated DAST
 
 `zap_active_scan.yml` logs in as `admin@juice-sh.op` against the ephemeral instance, masks the
-returned JWT in the run log, asserts that it reaches `/rest/user/whoami`, and injects it into every
+returned JWT in the run log, asserts that it is honoured by the admin-only `/api/Users` (which
+answers `401` anonymously — note `/rest/user/whoami` is unsuitable as a check because it reads only
+the `token` cookie and answers `200 {"user":{}}` for anonymous callers), and injects it into every
 ZAP request through two `replacer` rules (`Authorization: Bearer …` and the `token` cookie the
 Angular frontend reads). Without this, the access-control endpoints (`/rest/basket/:id`,
 `/api/Users`, `/rest/user/data-export`, the B2B API under `/b2b/v2`) answer `401` and A01 coverage

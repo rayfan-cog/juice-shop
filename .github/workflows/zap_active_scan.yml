@@ -16,10 +16,10 @@ on:
     - cron: '0 20 * * 6'
   workflow_dispatch:
     inputs:
-      zap_scan_timeout_minutes:
-        description: 'Maximum minutes for each ZAP scan'
+      zap_spider_minutes:
+        description: 'Minutes the ZAP spider may crawl (the active attack is unbounded, see job timeout)'
         required: false
-        default: '30'
+        default: '10'
 
 permissions:
   contents: read
@@ -34,6 +34,10 @@ jobs:
   zap_active_scan:
     name: Active scan of an ephemeral local instance
     runs-on: ubuntu-latest
+    # An active scan of Juice Shop has no natural end - cap the whole job rather
+    # than relying on a per-scan timeout (ZAP's -T only bounds startup plus the
+    # passive scan, not the spider or the attack phase).
+    timeout-minutes: 180
     steps:
       - name: "Check out Git repository"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v7.0.1
@@ -80,10 +84,12 @@ jobs:
           echo "::add-mask::$token"
           echo "JUICE_SHOP_TOKEN=$token" >> $GITHUB_ENV
       - name: "Verify the JWT reaches access-controlled endpoints"
+        # /api/Users is admin-only: it answers 401 for anonymous callers, so a
+        # successful response proves the token is actually being honoured.
         run: |
           curl --silent --fail --output /dev/null \
             --header "Authorization: Bearer $JUICE_SHOP_TOKEN" \
-            "$TARGET/rest/user/whoami"
+            "$TARGET/api/Users"
       - name: "Build ZAP authentication options"
         # A request header replacer injects the JWT into every request ZAP sends,
         # and the JWT is additionally seeded into the session token so the Angular
@@ -116,7 +122,7 @@ jobs:
             -J zap-full-report.json \
             -w zap-full-report.md \
             -r zap-full-report.html \
-            -T ${{ github.event.inputs.zap_scan_timeout_minutes || 30 }} \
+            -m ${{ github.event.inputs.zap_spider_minutes || 10 }} \
             -z "$ZAP_AUTH_OPTIONS" \
             -I
       - name: "ZAP API scan of swagger.yml (authenticated)"
@@ -132,7 +138,6 @@ jobs:
             -J zap-api-report.json \
             -w zap-api-report.md \
             -r zap-api-report.html \
-            -T ${{ github.event.inputs.zap_scan_timeout_minutes || 30 }} \
             -z "$ZAP_AUTH_OPTIONS" \
             -I
       - name: "Convert ZAP reports to SARIF & summarize"
