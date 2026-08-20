@@ -1,0 +1,141 @@
+name: "IaC & Container Scan"
+
+on:
+  push:
+    paths:
+      - 'Dockerfile'
+      - 'docker-compose*.yml'
+      - 'terraform/**'
+      - 'infrastructure/**'
+      - '.github/workflows/iac-scan.yml'
+  pull_request:
+    paths:
+      - 'Dockerfile'
+      - 'docker-compose*.yml'
+      - 'terraform/**'
+      - 'infrastructure/**'
+      - '.github/workflows/iac-scan.yml'
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+env:
+  TRIVY_VERSION: '0.74.0'
+  CHECKOV_VERSION: '3.2.451'
+
+jobs:
+  trivy-config:
+    name: Trivy misconfiguration scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: "Check out Git repository"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v7.0.1
+      - name: "Scan Dockerfile & Terraform for misconfigurations"
+        # Report-only: terraform/ and infrastructure/ are intentionally insecure
+        # (see AGENTS.md) and back the IaC hacking & coding challenges.
+        run: |
+          docker run --rm \
+            -v "$PWD:/work" -w /work \
+            -v "$HOME/.cache/trivy:/root/.cache/trivy" \
+            aquasec/trivy:${{ env.TRIVY_VERSION }} \
+            config . \
+            --skip-dirs node_modules,frontend/node_modules,vagrant,data/static/codefixes \
+            --format sarif \
+            --output trivy-config.sarif \
+            --exit-code 0
+      - name: "Upload Trivy misconfiguration SARIF"
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-config.sarif
+          category: trivy-config
+      - name: "Upload Trivy misconfiguration report"
+        uses: actions/upload-artifact@6f51ac03b9356f520e9adb1b1b7802705f340c2b #v4.5.0
+        if: always()
+        with:
+          name: trivy-config-report
+          path: trivy-config.sarif
+  checkov:
+    name: Checkov policy scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: "Check out Git repository"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v7.0.1
+      - name: "Set up Python"
+        uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b #v5.3.0
+        with:
+          python-version: '3.12'
+      - name: "Install Checkov"
+        run: pip install checkov==${{ env.CHECKOV_VERSION }}
+      - name: "Scan Terraform"
+        # Terraform and Dockerfile need separate runs: Checkov silently skips
+        # --file targets when --directory is passed in the same invocation.
+        run: |
+          checkov \
+            --directory terraform \
+            --directory infrastructure/terraform \
+            --framework terraform \
+            --output sarif \
+            --output-file-path checkov-terraform \
+            --soft-fail
+      - name: "Scan Dockerfile"
+        run: |
+          checkov \
+            --file Dockerfile \
+            --framework dockerfile \
+            --output sarif \
+            --output-file-path checkov-dockerfile \
+            --soft-fail
+      - name: "Upload Checkov Terraform SARIF"
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: checkov-terraform/results_sarif.sarif
+          category: checkov-terraform
+      - name: "Upload Checkov Dockerfile SARIF"
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: checkov-dockerfile/results_sarif.sarif
+          category: checkov-dockerfile
+      - name: "Upload Checkov reports"
+        uses: actions/upload-artifact@6f51ac03b9356f520e9adb1b1b7802705f340c2b #v4.5.0
+        if: always()
+        with:
+          name: checkov-report
+          path: |
+            checkov-terraform/results_sarif.sarif
+            checkov-dockerfile/results_sarif.sarif
+  container-image:
+    name: Trivy container image scan
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: "Check out Git repository"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v7.0.1
+      - name: "Build container image"
+        run: docker build -t juice-shop:scan .
+      - name: "Scan container image for OS & library CVEs"
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$PWD:/work" -w /work \
+            -v "$HOME/.cache/trivy:/root/.cache/trivy" \
+            aquasec/trivy:${{ env.TRIVY_VERSION }} \
+            image juice-shop:scan \
+            --scanners vuln,secret \
+            --format sarif \
+            --output trivy-image.sarif \
+            --exit-code 0
+      - name: "Upload Trivy image SARIF"
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-image.sarif
+          category: trivy-image
+      - name: "Upload Trivy image report"
+        uses: actions/upload-artifact@6f51ac03b9356f520e9adb1b1b7802705f340c2b #v4.5.0
+        if: always()
+        with:
+          name: trivy-image-report
+          path: trivy-image.sarif

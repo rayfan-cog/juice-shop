@@ -1,0 +1,39 @@
+# Gitleaks configuration for OWASP Juice Shop.
+#
+# Juice Shop intentionally ships test keys, JWTs and tokens as part of its
+# hacking challenges. Those paths are allowlisted below so that the secret scan
+# only reports credentials that were leaked by accident.
+title = "OWASP Juice Shop gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Intentional Juice Shop challenge material and test fixtures"
+paths = [
+  # RSA/JWT key material used by lib/insecurity.ts and the JWT challenges
+  '''^encryptionkeys/.*''',
+  # CTF flag seed, published in the CTF setup documentation anyway
+  '''^ctf\.key$''',
+  # Deliberately exposed "private" frontend assets (Forgotten Sales Backup etc.)
+  '''^frontend/src/assets/private/.*''',
+  # Hardcoded demo users/credentials that seed the database
+  '''^data/static/users\.yml$''',
+  # Intentionally vulnerable code snippets and their fix options
+  '''^data/static/codefixes/.*''',
+  # Solution write-ups quoting tokens and keys verbatim
+  '''^SOLUTIONS\.md$''',
+  # Test fixtures and E2E specs asserting on the tokens above
+  '''^test/.*''',
+  '''^cypress/.*''',
+  # Intentionally insecure infrastructure code (see AGENTS.md)
+  '''^infrastructure/.*''',
+  # Hardcoded JWT signing key & HMAC secret backing the JWT challenges
+  '''^lib/insecurity\.(ts|js)$''',
+  # Unit test fixtures containing throwaway tokens
+  '''.*\.spec\.ts$''',
+  # Vendored dependency trees
+  '''.*/node_modules/.*''',
+  '''^package-lock\.json$''',
+  '''^frontend/package-lock\.json$'''
+]

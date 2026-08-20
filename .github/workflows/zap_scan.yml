@@ -1,8 +1,13 @@
 name: "ZAP Baseline Scan"
 
+# Passive baseline scan against the shared preview instance. Active attacks stay
+# in .github/workflows/zap_active_scan.yml, which spins up its own throwaway
+# instance. See SECURITY_SCANNING.md for the full scanning profile.
+
 on:
   schedule:
     - cron:  '0 18 * * 6'
+  workflow_dispatch:
 
 jobs:
   zap_scan:

@@ -1,0 +1,157 @@
+name: "ZAP Active Scan"
+
+# Full (active) DAST against an ephemeral Juice Shop started on the runner.
+# Complements .github/workflows/zap_scan.yml, which only runs a passive baseline
+# scan against the shared preview instance and therefore must not be attacked.
+#
+# Three ZAP runs are executed against the same instance:
+#   1. authenticated full scan  - spider + active attack of the web application
+#   2. authenticated API scan   - OpenAPI (swagger.yml) driven scan of /b2b/v2
+#   3. reports are converted to SARIF and archived as build artifacts
+# All runs are report-only: Juice Shop is intentionally vulnerable, so findings
+# are triaged against data/static/challenges.yml (see SECURITY_SCANNING.md).
+
+on:
+  schedule:
+    - cron: '0 20 * * 6'
+  workflow_dispatch:
+    inputs:
+      zap_scan_timeout_minutes:
+        description: 'Maximum minutes for each ZAP scan'
+        required: false
+        default: '30'
+
+permissions:
+  contents: read
+
+env:
+  NODE_DEFAULT_VERSION: 24
+  NODE_OPTIONS: "--max_old_space_size=4096"
+  ZAP_IMAGE: 'ghcr.io/zaproxy/zaproxy:stable'
+  TARGET: 'http://localhost:3000'
+
+jobs:
+  zap_active_scan:
+    name: Active scan of an ephemeral local instance
+    runs-on: ubuntu-latest
+    steps:
+      - name: "Check out Git repository"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v7.0.1
+      - name: "Use Node.js"
+        uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af #v4.1.0
+        with:
+          node-version: ${{ env.NODE_DEFAULT_VERSION }}
+      - name: "Install application"
+        run: npm install
+      - name: "Start Juice Shop"
+        run: |
+          npm start > juice-shop.log 2>&1 &
+          echo "$!" > juice-shop.pid
+      - name: "Wait for ${{ env.TARGET }}"
+        run: |
+          for attempt in $(seq 1 60); do
+            if curl --silent --fail --output /dev/null "$TARGET/rest/admin/application-version"; then
+              echo "Juice Shop is up after ${attempt} attempt(s)."
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Juice Shop did not become available at $TARGET within 5 minutes:"
+          cat juice-shop.log
+          exit 1
+      - name: "Prepare ZAP working directory"
+        run: |
+          mkdir -p zap-wrk
+          # Reuse the passive baseline tuning and extend it with the active-scan deltas
+          cat .zap/rules.tsv .zap/rules-active.tsv > zap-wrk/rules.tsv
+          cp swagger.yml zap-wrk/swagger.yml
+          # The ZAP container runs as an unprivileged user and writes its reports here
+          chmod -R a+rwX zap-wrk
+      - name: "Obtain JWT for authenticated scanning"
+        run: |
+          token=$(curl --silent --fail \
+            --header 'Content-Type: application/json' \
+            --data '{"email":"admin@juice-sh.op","password":"admin123"}' \
+            "$TARGET/rest/user/login" | jq --raw-output '.authentication.token')
+          if [ -z "$token" ] || [ "$token" = "null" ]; then
+            echo "Could not log in - aborting instead of running an unauthenticated scan."
+            exit 1
+          fi
+          echo "::add-mask::$token"
+          echo "JUICE_SHOP_TOKEN=$token" >> $GITHUB_ENV
+      - name: "Verify the JWT reaches access-controlled endpoints"
+        run: |
+          curl --silent --fail --output /dev/null \
+            --header "Authorization: Bearer $JUICE_SHOP_TOKEN" \
+            "$TARGET/rest/user/whoami"
+      - name: "Build ZAP authentication options"
+        # A request header replacer injects the JWT into every request ZAP sends,
+        # and the JWT is additionally seeded into the session token so the Angular
+        # frontend treats the spidered session as logged in.
+        run: |
+          {
+            echo 'ZAP_AUTH_OPTIONS<<EOF'
+            echo "-config replacer.full_list(0).description=jwt \
+          -config replacer.full_list(0).enabled=true \
+          -config replacer.full_list(0).matchtype=REQ_HEADER \
+          -config replacer.full_list(0).matchstr=Authorization \
+          -config replacer.full_list(0).regex=false \
+          -config replacer.full_list(0).replacement=\"Bearer $JUICE_SHOP_TOKEN\" \
+          -config replacer.full_list(1).description=cookie \
+          -config replacer.full_list(1).enabled=true \
+          -config replacer.full_list(1).matchtype=REQ_HEADER \
+          -config replacer.full_list(1).matchstr=Cookie \
+          -config replacer.full_list(1).regex=false \
+          -config replacer.full_list(1).replacement=\"token=$JUICE_SHOP_TOKEN\" \
+          -config connection.timeoutInSecs=60"
+            echo 'EOF'
+          } >> $GITHUB_ENV
+      - name: "ZAP full scan (authenticated)"
+        run: |
+          docker run --rm --network host \
+            --volume "$PWD/zap-wrk:/zap/wrk:rw" \
+            ${{ env.ZAP_IMAGE }} zap-full-scan.py \
+            -t "$TARGET" \
+            -c rules.tsv \
+            -J zap-full-report.json \
+            -w zap-full-report.md \
+            -r zap-full-report.html \
+            -T ${{ github.event.inputs.zap_scan_timeout_minutes || 30 }} \
+            -z "$ZAP_AUTH_OPTIONS" \
+            -I
+      - name: "ZAP API scan of swagger.yml (authenticated)"
+        if: always()
+        run: |
+          docker run --rm --network host \
+            --volume "$PWD/zap-wrk:/zap/wrk:rw" \
+            ${{ env.ZAP_IMAGE }} zap-api-scan.py \
+            -t swagger.yml \
+            -f openapi \
+            -O "$TARGET" \
+            -c rules.tsv \
+            -J zap-api-report.json \
+            -w zap-api-report.md \
+            -r zap-api-report.html \
+            -T ${{ github.event.inputs.zap_scan_timeout_minutes || 30 }} \
+            -z "$ZAP_AUTH_OPTIONS" \
+            -I
+      - name: "Convert ZAP reports to SARIF & summarize"
+        if: always()
+        run: |
+          node scripts/zapToSarif.mjs zap-wrk/zap-full-report.json zap-wrk/zap-full-report.sarif zap-full >> $GITHUB_STEP_SUMMARY
+          node scripts/zapToSarif.mjs zap-wrk/zap-api-report.json zap-wrk/zap-api-report.sarif zap-api >> $GITHUB_STEP_SUMMARY
+      - name: "Stop Juice Shop"
+        if: always()
+        run: |
+          kill "$(cat juice-shop.pid)" || true
+      - name: "Upload ZAP reports"
+        if: always()
+        uses: actions/upload-artifact@6f51ac03b9356f520e9adb1b1b7802705f340c2b #v4.5.0
+        with:
+          name: zap-active-scan-reports
+          path: |
+            zap-wrk/zap-*.json
+            zap-wrk/zap-*.md
+            zap-wrk/zap-*.html
+            zap-wrk/zap-*.sarif
+            juice-shop.log

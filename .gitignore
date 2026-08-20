@@ -32,6 +32,11 @@ frontend/src/**/*.js
 /bom.json
 /bom.xml
 
+# Local security scan output (see SECURITY_SCANNING.md)
+*.sarif
+/npm-audit*.json
+/zap-wrk/
+
 # IDEs
 .idea/
 .vscode/

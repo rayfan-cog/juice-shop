@@ -1,8 +1,17 @@
 name: "CodeQL Scan"
 
+# SAST for the TypeScript/JavaScript code base. Results land in the GitHub
+# Security tab; they are never gating because most findings are the intentional
+# vulnerabilities behind the hacking challenges (see SECURITY_SCANNING.md).
+
 on:
   push:
   pull_request:
+  schedule:
+    # Weekly re-run so that new queries shipped by CodeQL are applied to
+    # unchanged code as well.
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
 
 jobs:
   analyze:
@@ -23,14 +32,30 @@ jobs:
       uses: github/codeql-action/init@v3
       with:
         languages: ${{ matrix.language }}
+        # security-extended adds the lower-precision security queries on top of
+        # the default pack, which is what surfaces most of the injection, XSS,
+        # path traversal and crypto issues the challenges are built on.
         queries: security-extended
         config: |
           paths-ignore:
+            # Deliberately vulnerable code snippets and their fix variants: every
+            # "Fix It" option is a duplicate of production code, so scanning them
+            # only multiplies identical alerts.
             - 'data/static/codefixes'
           query-filters:
+          # Juice Shop intentionally ships without rate limiting on almost every
+          # route: only /rest/user/reset-password and /rest/2fa/* are throttled in
+          # server.ts, and even that limiter is deliberately bypassable via
+          # X-Forwarded-For (resetPasswordMortyChallenge). The brute-force and
+          # anti-automation challenges depend on unthrottled endpoints, so this
+          # query would fire on nearly every route in routes/ and drown out
+          # actionable alerts. Missing rate limiting is instead tracked as
+          # intentional in the A04/A07 rows of SECURITY_SCANNING.md.
           - exclude:
                id: js/missing-rate-limiting
     - name: Autobuild
       uses: github/codeql-action/autobuild@v3
     - name: Perform CodeQL Analysis
       uses: github/codeql-action/analyze@v3
+      with:
+        category: codeql-${{ matrix.language }}

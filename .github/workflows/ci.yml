@@ -21,6 +21,7 @@ env:
   NODE_DEFAULT_VERSION: 24
   NODE_OPTIONS: "--max_old_space_size=4096"
   CYCLONEDX_NPM_VERSION: '^2.0.0||^3.0.0||^4.0.0'   # keep in sync with package.json
+  TRIVY_VERSION: '0.74.0'
 jobs:
   lint:
     runs-on: ubuntu-latest
@@ -38,6 +39,63 @@ jobs:
           npm install --ignore-scripts
       - name: "Lint source code"
         run: npm run lint
+  sca:
+    # Software Composition Analysis: SBOM plus dependency vulnerability reporting.
+    # Report-only on purpose - Juice Shop ships known-vulnerable dependencies for
+    # its "Vulnerable Components" challenges (see SECURITY_SCANNING.md).
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: "Check out Git repository"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v7.0.1
+      - name: "Use Node.js"
+        uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af #v4.1.0
+        with:
+          node-version: ${{ env.NODE_DEFAULT_VERSION }}
+      - name: "Install CLI tools"
+        run: npm install -g @cyclonedx/cyclonedx-npm@$CYCLONEDX_NPM_VERSION
+      - name: "Install application minimalistically"
+        run: |
+          npm install --ignore-scripts
+          cd frontend
+          npm install --ignore-scripts
+      - name: "Generate SBOM"
+        run: npm run sbom
+      - name: "Run npm audit"
+        run: |
+          npm audit --json > npm-audit.json || true
+          cd frontend
+          npm audit --json > ../npm-audit-frontend.json || true
+      - name: "Summarize npm audit findings"
+        run: node scripts/summarizeNpmAudit.mjs npm-audit.json npm-audit-frontend.json >> $GITHUB_STEP_SUMMARY
+      - name: "Scan SBOM for known vulnerabilities"
+        run: |
+          docker run --rm \
+            --volume "$PWD:/work" --workdir /work \
+            --volume "$HOME/.cache/trivy:/root/.cache/trivy" \
+            aquasec/trivy:${{ env.TRIVY_VERSION }} \
+            sbom bom.json \
+            --scanners vuln \
+            --format sarif \
+            --output trivy-sbom.sarif \
+            --exit-code 0
+      - name: "Upload SBOM scan SARIF"
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-sbom.sarif
+          category: trivy-sbom
+      - name: "Upload SCA reports"
+        if: always()
+        uses: actions/upload-artifact@6f51ac03b9356f520e9adb1b1b7802705f340c2b #v4.5.0
+        with:
+          name: sca-reports
+          path: |
+            bom.json
+            npm-audit.json
+            npm-audit-frontend.json
+            trivy-sbom.sarif
   coding-challenge-rsn:
     runs-on: windows-latest
     steps:

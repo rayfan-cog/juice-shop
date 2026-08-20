@@ -1,0 +1,30 @@
+# Additional ZAP alert tuning for the ACTIVE (full & API) scans against an
+# ephemeral local instance on http://localhost:3000. It is concatenated with
+# .zap/rules.tsv by .github/workflows/zap_active_scan.yml, so only deltas that
+# are specific to the local, unencrypted, intentionally vulnerable instance
+# belong here. Everything left at WARN is reported but never fails the build.
+#
+# 1) Artifacts of running plain HTTP on localhost without a reverse proxy
+10010	IGNORE	(Cookie No HttpOnly Flag)
+10011	IGNORE	(Cookie Without Secure Flag)
+10054	IGNORE	(Cookie without SameSite Attribute)
+10020	IGNORE	(Missing Anti-clickjacking Header)
+10021	IGNORE	(X-Content-Type-Options Header Missing)
+10037	IGNORE	(Server Leaks Information via "X-Powered-By" HTTP Response Header Field(s))
+10062	IGNORE	(PII Disclosure)
+#
+# 2) Alerts that are the intended outcome of a documented Juice Shop challenge.
+#    Kept out of the noise floor here and triaged via data/static/challenges.yml
+#    instead - see SECURITY_SCANNING.md.
+10202	IGNORE	(Absence of Anti-CSRF Tokens - csrfChallenge)
+90022	IGNORE	(Application Error Disclosure - errorHandlingChallenge)
+10023	IGNORE	(Information Disclosure - Debug Error Messages)
+10105	IGNORE	(Weak Authentication Method - Basic/Digest auth on B2B endpoints)
+#
+# 3) Endpoints that must not be attacked by the active scanner because they
+#    either wipe the ephemeral database, spam outbound requests or hang the
+#    scan without adding coverage.
+*	OUTOFSCOPE	.*\/rest\/memories\/.*
+*	OUTOFSCOPE	.*\/rest\/user\/data-export.*
+*	OUTOFSCOPE	.*\/rest\/chatbot\/.*
+*	OUTOFSCOPE	.*\/dataerasure\/.*
