@@ -65,6 +65,14 @@ jobs:
         with:
           script: |
             const author = process.env.AUTHOR;
+            // Bots and other trusted automation cannot be org members, so they are
+            // exempted explicitly. Only effective in forks that set TRUSTED_AUTHORS.
+            const trusted = (process.env.TRUSTED_AUTHORS || '').split(',').map(a => a.trim()).filter(Boolean);
+            if (trusted.includes(author)) {
+              console.log(`${author} is a trusted author, skipping checks.`);
+              core.setOutput('is_member', 'true');
+              return;
+            }
             try {
               await github.rest.orgs.checkPublicMembershipForUser({
                 org: 'juice-shop',
@@ -78,6 +86,7 @@ jobs:
             }
         env:
           AUTHOR: ${{ steps.init.outputs.author }}
+          TRUSTED_AUTHORS: ${{ vars.PR_COMPLIANCE_TRUSTED_AUTHORS }}
 
       - name: "Check Target Branch"
         if: steps.membership.outputs.is_member == 'false'
